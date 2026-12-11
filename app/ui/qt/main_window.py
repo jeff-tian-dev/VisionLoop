@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMainWindow,
     QMessageBox,
+    QSizePolicy,
     QStackedWidget,
     QStatusBar,
     QVBoxLayout,
@@ -33,6 +34,9 @@ from app.ui.qt.pages.settings import SettingsPage
 from app.ui.qt.taskbar_thumb_qt import QtTaskbarThumb
 from app.ui.qt.theme import SIDEBAR_WIDTH, TOKENS, WINDOW_DEFAULT, WINDOW_MIN
 from app.ui.qt.widgets import DOT_COLORS, StatusDot, format_license_expires_on_line, format_trial_expires_in_minutes
+
+# How long a notice stays in the status bar before routine progress can replace it
+STATUS_NOTICE_MS = 4000
 
 PAGE_KEYS = ["run", "settings", "players", "license", "logs"]
 PAGE_LABELS = ["Run", "Settings", "Players", "License", "Logs"]
@@ -117,7 +121,18 @@ class MainWindow(QMainWindow):
         status_layout.addWidget(self._lic_dot)
         self._status_label = QLabel("Ready")
         self._status_label.setStyleSheet(f"color: {TOKENS['text_muted']};")
-        status_layout.addWidget(self._status_label)
+        self._status_label.setTextFormat(Qt.TextFormat.PlainText)
+        # Ignored width: a long status is clipped instead of forcing the window wider
+        self._status_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        status_layout.addWidget(self._status_label, stretch=1)
+
+        self._status_hold = QTimer(self)
+        self._status_hold.setSingleShot(True)
+        self._status_hold.setInterval(STATUS_NOTICE_MS)
+        self._status_hold.timeout.connect(self._on_status_hold_done)
+        self._status_pending: tuple[str, bool] | None = None
         bar.addWidget(status_host, stretch=1)
 
         self._expiry_label = QLabel("")
@@ -156,6 +171,7 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(500, self._setup_taskbar_thumb)
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
+        self._run_page.save_state()
         if self._controller.is_running():
             self._controller.stop()
         self._controller.flush_trial_heartbeat()
@@ -178,30 +194,48 @@ class MainWindow(QMainWindow):
         except Exception:
             self._taskbar = None
 
-    def _on_status(self, msg: str, warning: bool) -> None:
+    def _on_status(self, msg: str, warning: bool, notice: bool) -> None:
+        if notice:
+            self._clear_status_hold()
+            self._show_status(msg, warning)
+            self._status_hold.start()
+        elif self._status_hold.isActive():
+            self._status_pending = (msg, warning)
+        else:
+            self._show_status(msg, warning)
+
+    def _show_status(self, msg: str, warning: bool = False) -> None:
         color = TOKENS["danger"] if warning else TOKENS["text_muted"]
         self._status_label.setText(msg)
+        self._status_label.setToolTip(msg)
         self._status_label.setStyleSheet(f"color: {color};")
 
+    def _on_status_hold_done(self) -> None:
+        pending, self._status_pending = self._status_pending, None
+        if pending is not None:
+            self._show_status(*pending)
+
+    def _clear_status_hold(self) -> None:
+        self._status_hold.stop()
+        self._status_pending = None
+
     def _on_bot_started_status(self) -> None:
-        if self._run_page.is_star_bonus_enabled():
-            self._status_label.setText("Star Bonus...")
-        else:
-            self._status_label.setText("Running...")
-        self._status_label.setStyleSheet(f"color: {TOKENS['text_muted']};")
+        self._clear_status_hold()
+        self._show_status(
+            "Star Bonus..." if self._run_page.is_star_bonus_enabled() else "Running..."
+        )
 
     def _on_bot_finished(self, error_msg) -> None:
         self._controller.on_bot_finished()
+        self._clear_status_hold()
         if self._taskbar is not None:
             self._taskbar.set_running(False)
         if error_msg:
             preview = error_msg[:50] + "..." if len(error_msg) > 50 else error_msg
-            self._status_label.setText(f"Error: {preview}")
-            self._status_label.setStyleSheet(f"color: {TOKENS['danger']};")
+            self._show_status(f"Error: {preview}", True)
             show_error(self, "Error", str(error_msg))
         else:
-            self._status_label.setText("Stopped")
-            self._status_label.setStyleSheet(f"color: {TOKENS['text_muted']};")
+            self._show_status("Stopped")
             if sys.platform == "win32":
                 try:
                     import winsound

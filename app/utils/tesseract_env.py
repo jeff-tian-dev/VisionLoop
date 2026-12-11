@@ -65,6 +65,24 @@ def configure_tesseract() -> None:
         logger.debug("Tesseract from TESSERACT_CMD: %s, tessdata=%s", cmd, td)
         return
 
+    # Nuitka builds set ``__compiled__`` on every compiled module instead of sys.frozen/_MEIPASS;
+    # build_nuitka.py bundles Tesseract in a ``tesseract/`` subfolder of the bundle root.
+    if "__compiled__" in globals():
+        from app.utils.common import get_resource_path
+
+        base = get_resource_path("tesseract")
+        bundled = base / "tesseract.exe"
+        if bundled.is_file():
+            pytesseract.pytesseract.tesseract_cmd = str(bundled)
+            td = _tessdata_dir(base)
+            os.environ["TESSDATA_PREFIX"] = str(td.resolve()) + os.sep
+            logger.debug("Tesseract bundled (Nuitka) at %s, tessdata=%s", bundled, td)
+            return
+        logger.error(
+            "Compiled build: tesseract.exe not found under %s. OCR will not work.", base
+        )
+        return
+
     if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
         base = Path(sys._MEIPASS)
         bundled = base / "tesseract.exe"

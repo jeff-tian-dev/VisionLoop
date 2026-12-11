@@ -1,7 +1,11 @@
-opencv-python
+opencv-python-headless
 numpy
 pillow
 pytesseract
 PySide6>=6.8.0
-pyinstaller
+# Build (default: python build_nuitka.py). Also needs MSVC C++ build tools.
+nuitka
+ordered-set
+zstandard
 requests
+cryptography>=42.0.0

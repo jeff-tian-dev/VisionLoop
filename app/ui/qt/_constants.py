@@ -5,6 +5,7 @@ ATTACK_STRATEGIES: dict[str, int] = {
     "Super Minions": 2,
     "Valkyries": 3,
     "Edrags": 4,
+    "Barch": 7,
 }
 
 BUILDER_BASE_ATTACK_STRATEGIES: dict[str, int] = {

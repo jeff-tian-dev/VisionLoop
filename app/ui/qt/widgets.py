@@ -98,11 +98,13 @@ class ToggleSwitch(QCheckBox):
         *,
         parent: Optional[QWidget] = None,
         danger: bool = False,
+        caution: bool = False,
         under_development: bool = False,
     ) -> None:
         super().__init__(text, parent)
         self.setObjectName("ToggleSwitch")
         self._danger = danger
+        self._caution = caution
         self._under_development = under_development
         self.setFixedHeight(24)
         if under_development:
@@ -119,9 +121,14 @@ class ToggleSwitch(QCheckBox):
             off_color = QColor("#2d2d33")
             text_color = QColor("#4a5568")
         else:
-            on_color = QColor(TOKENS["danger"] if self._danger else TOKENS["primary"])
+            accent = (
+                TOKENS["danger"] if self._danger
+                else TOKENS["caution"] if self._caution
+                else None
+            )
+            on_color = QColor(accent or TOKENS["primary"])
             off_color = QColor("#3f3f46")
-            text_color = QColor(TOKENS["danger"] if self._danger else TOKENS["text"])
+            text_color = QColor(accent or TOKENS["text"])
         track_color = on_color if self.isChecked() and not self._under_development else off_color
         painter.setPen(Qt.NoPen)
         painter.setBrush(track_color)

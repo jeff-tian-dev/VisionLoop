@@ -56,6 +56,8 @@ RESEND_API_KEY=<re_...>
 RESEND_DOMAIN=clashautoloot.com
 EMAIL_FROM=Clash Auto Loot <licenses@clashautoloot.com>
 SUPPORT_EMAIL=clashautoloot@gmail.com
+# Ed25519 seed that signs /v1/validate + /v1/trial/heartbeat (see "Signed responses" below)
+RESPONSE_SIGNING_KEY=<from RESPONSE_SIGNING.key>
 "@
 
 # 2. Copy server code to VM
@@ -187,6 +189,32 @@ Stripe **Price** objects are immutable (`unit_amount` cannot change). Raising li
 scp -i SSH_VMKEY.key -r server\* opc@147.5.112.162:/tmp/license-api-src/
 ssh -i SSH_VMKEY.key opc@147.5.112.162 "sudo rsync -av --exclude='.venv' /tmp/license-api-src/ /opt/license-api/server/ && sudo chown -R licapi:licapi /opt/license-api/server && sudo systemctl restart license-api"
 ```
+
+If `requirements.txt` changed, also reinstall dependencies before the restart:
+
+```powershell
+ssh -i SSH_VMKEY.key opc@147.5.112.162 "sudo /opt/license-api/.venv/bin/pip install --quiet -r /opt/license-api/server/requirements.txt"
+```
+
+---
+
+## Signed responses
+
+`/v1/validate` and `/v1/trial/heartbeat` sign their replies with Ed25519 (`server/signing.py`)
+when the client sends a `nonce`. Desktop clients from the version that added this refuse any
+reply that isn't signed for their request, so a fake server or edited reply can't unlock them.
+Older clients send no nonce and get the same unsigned replies as before.
+
+- The private key lives in `RESPONSE_SIGNING.key` at the repo root (gitignored; keep a backup in a
+  password manager). Its contents are the `RESPONSE_SIGNING_KEY=...` line for `/etc/license-api.env`.
+- The public key is `_PUBLIC_KEY_B64` in `app/services/response_signing.py`.
+- **Deploy order:** server (with the key set) first, then release the client. A client that
+  verifies signatures can't validate against a server that doesn't sign.
+- Without the key the server logs a warning at startup and replies unsigned.
+- A new pair (`python -m server.scripts.generate_signing_key --out NEW.key`) only takes effect for
+  clients built with the new public key; every older client stops validating once the server switches.
+- To retire old versions later, have `validate_license` return
+  `{"valid": false, "reason": "update_required", "message": "..."}`; signing clients show the message.
 
 ---
 

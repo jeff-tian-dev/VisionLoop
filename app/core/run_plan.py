@@ -31,7 +31,12 @@ class VillageStep:
     star_bonus: bool = False
     ranked_fill: bool = False
     upgrade_walls: bool = False
+    upgrade_walls_always: bool = False
     loot_prioritise: str = "both"
+    # Home Village "Timeout": don't end at End Battle; wait until the Timer runs out
+    # (from the start of deploying) or the second event reward (70%) is claimed.
+    battle_timeout: bool = False
+    battle_timeout_seconds: int = 45
 
     @property
     def label(self) -> str:
@@ -82,6 +87,8 @@ class RunPlan:
             if step is None:
                 continue
             when = "star bonus" if step.star_bonus else f"{step.duration_seconds // 60}m"
+            if step.battle_timeout:
+                when += f", timeout {step.battle_timeout_seconds}s"
             parts.append(f"{step.label}({step.method}, {when})")
         if self.collect_resources:
             parts.append("collect")

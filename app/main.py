@@ -24,6 +24,8 @@ if __name__ == "__main__":
     freeze_support()
     main()
 
-# Release build (bundles Tesseract + tessdata from %TESSERACT_ROOT% or
-# "C:\Program Files\Tesseract-OCR"; see ClashAutoLoot.spec):
-#   python -m PyInstaller --noconfirm ClashAutoLoot.spec
+# Release build (Nuitka; bundles Tesseract + tessdata from %TESSERACT_ROOT% or
+# "C:\Program Files\Tesseract-OCR"; see build_nuitka.py):
+#   python build_nuitka.py              # one-file exe in dist/
+#   python build_nuitka.py --installer  # Inno Setup installer in dist/
+# Fallback (PyInstaller): python -m PyInstaller --noconfirm ClashAutoLoot.spec

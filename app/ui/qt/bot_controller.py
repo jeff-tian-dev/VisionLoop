@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from typing import Callable, Optional
@@ -17,14 +18,30 @@ from app.services.trial import (
     fetch_trial_status,
     send_trial_heartbeat,
 )
-from app.utils.logger import setup_logger
+from app.utils.logger import get_actions_logger, setup_logger
 from app.utils.profile_settings_store import load_profile_settings
 
 logger = setup_logger("BotController")
+actions = get_actions_logger()
+
+
+def _describe_plan(plan: RunPlan) -> str:
+    """One-line summary of a run plan for the top of a session in ``actions.log``."""
+    parts = []
+    for step in plan.steps:
+        when = "until star bonus" if step.star_bonus else f"{step.duration_seconds // 60} min"
+        parts.append(f"{step.label} ({when})")
+    if plan.collect_resources:
+        parts.append("collect resources")
+    text = ", ".join(parts) or "nothing"
+    if plan.rotating:
+        names = ", ".join(p.name for p in plan.enabled_players)
+        text += f" | rotating accounts: {names}"
+    return text
 
 
 class BotController(QObject):
-    statusChanged = Signal(str, bool)
+    statusChanged = Signal(str, bool, bool)  # text, is warning, keep on screen briefly
     botStarted = Signal()
     botFinished = Signal(object)
     licenseChanged = Signal(object, str)
@@ -143,9 +160,12 @@ class BotController(QObject):
         def worker() -> None:
             error_msg: Optional[str] = None
 
-            def on_status(msg: str) -> None:
-                self.statusChanged.emit(msg, "not found" in msg.lower())
+            def on_status(msg: str, *, notice: bool = False) -> None:
+                warning = "not found" in msg.lower()
+                actions.log(logging.WARNING if warning else logging.INFO, msg)
+                self.statusChanged.emit(msg, warning, notice)
 
+            started = time.monotonic()
             try:
                 self._bot.start(
                     plan,
@@ -155,8 +175,14 @@ class BotController(QObject):
             except Exception as exc:
                 error_msg = str(exc)
                 logger.exception("Bot thread failed")
+                actions.error(f"Run stopped by an error: {error_msg}")
             finally:
+                mins, secs = divmod(int(time.monotonic() - started), 60)
+                if error_msg is None:
+                    actions.info(f"===== Run finished after {mins}m {secs:02d}s =====")
                 self.botFinished.emit(error_msg)
+
+        actions.info(f"===== Run started: {_describe_plan(plan)} =====")
 
         self._bot_thread = threading.Thread(
             target=worker,
@@ -173,7 +199,8 @@ class BotController(QObject):
     def stop(self) -> None:
         self.flush_trial_heartbeat()
         self._bot.stop()
-        self.statusChanged.emit("Stopping...", False)
+        actions.info("Stop pressed")
+        self.statusChanged.emit("Stopping...", False, True)
 
     def begin_trial_heartbeat(self) -> None:
         self._trial_session += 1

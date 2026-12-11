@@ -62,3 +62,17 @@ glyph_dump_latest.txt
 player_list.json
 settings.json
 build_assets/
+
+# --- Claude screen probe output ---
+probe_out/
+
+# --- Unpacked third-party exe ---
+RaidWorkshop.exe
+RaidWorkshop_extracted/
+
+# --- Ad-hoc debug dumps at repo root ---
+/*.png
+/*_out/
+
+# --- Third-party bot kept locally for reference ---
+ACBot Basic v1.7.4/

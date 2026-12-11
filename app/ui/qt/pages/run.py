@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Callable, Dict, List, Optional
 
 from PySide6.QtCore import Qt, QTimer
@@ -31,6 +32,8 @@ from app.ui.qt._constants import (
 from app.ui.qt.bot_controller import BotController
 from app.ui.qt.dialogs import (
     RankedAttackConfirmDialog,
+    confirm_short_battle_timeout,
+    show_battle_timeout_help,
     show_bb_prioritise_help,
     show_error,
     show_under_development,
@@ -49,7 +52,11 @@ from app.ui.qt.widgets import (
     primary_button,
     segment_button,
 )
+from app.utils.logger import setup_logger
 from app.utils.player_list_store import load_players
+from app.utils.run_settings_store import load_run_settings, save_run_settings
+
+logger = setup_logger("RunPage")
 
 # Third Include switch: collecting is not a village, so it has no settings panel.
 COLLECT = "collect"
@@ -59,8 +66,14 @@ INCLUDE_LABELS = {**VILLAGE_LABELS, COLLECT: "Collect resources"}
 # Star Bonus is capped at 15 minutes inside Bot.start(); the duration is ignored then.
 STAR_BONUS_MINUTES = 15
 
+# Home Village Timeout mode: Timer limits (a battle lasts 3 minutes) and the Start warning.
+BATTLE_TIMEOUT_DEFAULT_SECONDS = 45
+BATTLE_TIMEOUT_MIN_SECONDS = 1
+BATTLE_TIMEOUT_MAX_SECONDS = 180
+BATTLE_TIMEOUT_WARN_BELOW = 25
+
 # Display order of the strategy buttons (the constants dicts are keyed by method id).
-_HOME_STRATEGY_LABELS = ["Valkyries", "Sneaky Goblins", "Super Minions", "Edrags"]
+_HOME_STRATEGY_LABELS = ["Valkyries", "Sneaky Goblins", "Super Minions", "Edrags", "Barch"]
 _HOME_STRATEGY_DEFAULT = "Valkyries"
 _BUILDER_STRATEGY_LABELS = list(BUILDER_BASE_ATTACK_STRATEGIES)
 _BUILDER_STRATEGY_DEFAULT = "Baby Dragons"
@@ -155,6 +168,63 @@ class _DurationRow(QWidget):
         self._unit.setStyleSheet(f"color: {TOKENS['text_muted'] if enabled else '#4a5568'};")
 
 
+class _TimerRow(QWidget):
+    """Timeout mode's Timer: seconds to keep a battle going (Home Village)."""
+
+    def __init__(self, seconds: int, on_help: Callable[[], None], parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+
+        self._label = SectionTitle("Timer")
+        row.addWidget(self._label)
+        self._help = HelpButton(on_help, parent=self)
+        row.addWidget(self._help, alignment=Qt.AlignmentFlag.AlignVCenter)
+        row.addSpacing(SPACING["xs"])
+
+        self._spin = QSpinBox()
+        self._spin.setObjectName("DurationSpin")
+        self._spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
+        self._spin.setRange(BATTLE_TIMEOUT_MIN_SECONDS, BATTLE_TIMEOUT_MAX_SECONDS)
+        self._spin.setValue(seconds)
+        self._spin.setFixedSize(56, 28)
+        self._spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        steps = QVBoxLayout()
+        steps.setSpacing(2)
+        steps.setContentsMargins(0, 0, 0, 0)
+        self._up = StepperButton(up=True, parent=self)
+        self._up.clicked.connect(self._spin.stepUp)
+        self._down = StepperButton(up=False, parent=self)
+        self._down.clicked.connect(self._spin.stepDown)
+        steps.addWidget(self._up)
+        steps.addWidget(self._down)
+
+        self._unit = QLabel("seconds")
+        self._unit.setObjectName("DurationUnit")
+        self._unit.setStyleSheet(f"color: {TOKENS['text_muted']};")
+
+        group = QHBoxLayout()
+        group.setSpacing(4)
+        group.addWidget(self._spin)
+        group.addLayout(steps)
+        group.addWidget(self._unit)
+        row.addLayout(group)
+        row.addStretch()
+
+    def set_value(self, seconds: int) -> None:
+        self._spin.setValue(seconds)
+
+    def value(self) -> int:
+        return self._spin.value()
+
+    def set_enabled(self, enabled: bool) -> None:
+        # The ? stays clickable so the setting can be read about before turning it on.
+        for widget in (self._label, self._spin, self._up, self._down, self._unit):
+            widget.setEnabled(enabled)
+        self._unit.setStyleSheet(f"color: {TOKENS['text_muted'] if enabled else '#4a5568'};")
+
+
 class _VillagePanel(QWidget):
     """Attack strategy, schedule and modes for one village."""
 
@@ -232,6 +302,17 @@ class _VillagePanel(QWidget):
         card.card_layout.addWidget(self._star)
         self._duration = _DurationRow(15 if self._village == HOME else 10, parent=card)
         card.card_layout.addWidget(self._duration)
+        if self._village == HOME:
+            self._timeout = ToggleSwitch("Timeout", parent=card, caution=True)
+            self._timeout.toggled.connect(self._on_timeout_toggled)
+            card.card_layout.addWidget(self._timeout)
+            self._timer = _TimerRow(
+                BATTLE_TIMEOUT_DEFAULT_SECONDS,
+                lambda: show_battle_timeout_help(self.window()),
+                parent=card,
+            )
+            card.card_layout.addWidget(self._timer)
+            self._timer.set_enabled(False)
         return card
 
     def _build_modes_card(self) -> Card:
@@ -240,8 +321,7 @@ class _VillagePanel(QWidget):
         if self._village == HOME:
             self._ranked = ToggleSwitch("Ranked attack fill", parent=card, danger=True)
             card.card_layout.addWidget(self._ranked)
-            self._upgrade_walls = ToggleSwitch("Upgrade walls", parent=card)
-            card.card_layout.addWidget(self._upgrade_walls)
+            self._add_upgrade_walls_row(card)
             # Account rotation used to live here; it is global now, in Run plan.
         else:
             row = QHBoxLayout()
@@ -263,12 +343,34 @@ class _VillagePanel(QWidget):
                 row.addWidget(btn)
             row.addStretch()
             card.card_layout.addLayout(row)
-            card.card_layout.addWidget(
-                ToggleSwitch("Upgrade walls", parent=card, under_development=True)
-            )
+            self._add_upgrade_walls_row(card)
         return card
 
+    def _add_upgrade_walls_row(self, card: Card) -> None:
+        walls_row = QHBoxLayout()
+        walls_row.setContentsMargins(0, 0, 0, 0)
+        walls_row.setSpacing(SPACING["lg"])
+        self._upgrade_walls = ToggleSwitch("Upgrade walls", parent=card)
+        self._upgrade_walls.toggled.connect(self._on_walls_toggled)
+        self._wall_toggle_times: List[float] = []
+        self._walls_always_unlocked = False
+        walls_row.addWidget(self._upgrade_walls)
+        self._upgrade_walls_always = ToggleSwitch("Always run", parent=card)
+        self._upgrade_walls_always.setVisible(False)
+        walls_row.addWidget(self._upgrade_walls_always)
+        walls_row.addStretch()
+        card.card_layout.addLayout(walls_row)
+
     # -- state ---------------------------------------------------------------
+
+    def _on_timeout_toggled(self, checked: bool) -> None:
+        self._timer.set_enabled(checked)
+
+    def battle_timeout(self) -> bool:
+        return self._village == HOME and self._timeout.isChecked()
+
+    def battle_timeout_seconds(self) -> int:
+        return self._timer.value() if self._village == HOME else BATTLE_TIMEOUT_DEFAULT_SECONDS
 
     def _on_star_toggled(self, checked: bool) -> None:
         self._duration.set_enabled(not checked)
@@ -339,14 +441,90 @@ class _VillagePanel(QWidget):
     def ranked_fill(self) -> bool:
         return self._village == HOME and self._ranked.isChecked()
 
+    def _on_walls_toggled(self, _checked: bool) -> None:
+        """Reveal Always run after 10 Upgrade walls flips inside 2 seconds."""
+        if self._walls_always_unlocked:
+            return
+        now = time.monotonic()
+        self._wall_toggle_times.append(now)
+        cutoff = now - 2.0
+        self._wall_toggle_times = [t for t in self._wall_toggle_times if t >= cutoff]
+        if len(self._wall_toggle_times) >= 10:
+            self._walls_always_unlocked = True
+            self._upgrade_walls_always.setVisible(True)
+
     def upgrade_walls(self) -> bool:
-        return self._village == HOME and self._upgrade_walls.isChecked()
+        return self._upgrade_walls.isChecked()
+
+    def upgrade_walls_always(self) -> bool:
+        return self._walls_always_unlocked and self._upgrade_walls_always.isChecked()
 
     def loot_prioritise(self) -> str:
         if self._village != BUILDER:
             return "both"
         btn = self._prioritise_group.checkedButton()
         return btn.text().lower() if btn is not None else "both"
+
+    # -- persistence ---------------------------------------------------------
+
+    def get_state(self) -> Dict[str, object]:
+        """Snapshot of this panel's choices for ``run_settings.json``.
+
+        Always run is a hidden unlock, so it is deliberately not saved: every launch
+        starts with it hidden and off.
+        """
+        btn = self._strategy_group.checkedButton()
+        state: Dict[str, object] = {
+            "strategy": btn.text() if btn is not None else None,
+            "star_bonus": self._star.isChecked(),
+            "minutes": self._duration.value(),
+            "upgrade_walls": self._upgrade_walls.isChecked(),
+        }
+        if self._village == HOME:
+            state["ranked_fill"] = self._ranked.isChecked()
+            state["battle_timeout"] = self._timeout.isChecked()
+            state["battle_timeout_seconds"] = self._timer.value()
+        else:
+            prio = self._prioritise_group.checkedButton()
+            state["prioritise"] = prio.text() if prio is not None else None
+        return state
+
+    def apply_state(self, state: object) -> None:
+        """Restore a :meth:`get_state` snapshot, skipping anything that doesn't fit."""
+        if not isinstance(state, dict):
+            return
+        strategy = state.get("strategy")
+        for btn in self._strategy_group.buttons():
+            if btn.text() == strategy:
+                btn.setChecked(True)
+        minutes = state.get("minutes")
+        if isinstance(minutes, int) and not isinstance(minutes, bool) and 1 <= minutes <= 999:
+            self._duration.set_value(minutes)
+        if isinstance(state.get("upgrade_walls"), bool):
+            self._upgrade_walls.setChecked(state["upgrade_walls"])
+            # Restoring is not the user flipping the switch; don't count it toward
+            # the Always run unlock.
+            self._wall_toggle_times.clear()
+        if self._village == HOME:
+            if isinstance(state.get("ranked_fill"), bool):
+                self._ranked.setChecked(state["ranked_fill"])
+            secs = state.get("battle_timeout_seconds")
+            if (
+                isinstance(secs, int)
+                and not isinstance(secs, bool)
+                and BATTLE_TIMEOUT_MIN_SECONDS <= secs <= BATTLE_TIMEOUT_MAX_SECONDS
+            ):
+                self._timer.set_value(secs)
+            if isinstance(state.get("battle_timeout"), bool):
+                self._timeout.setChecked(state["battle_timeout"])
+        else:
+            btn = self._prioritise_buttons.get(state.get("prioritise"))  # type: ignore[arg-type]
+            if btn is not None:
+                btn.setChecked(True)
+        # Star Bonus last: its handler resolves the Elixir/Star Bonus conflict and
+        # greys out the duration, so it must see the restored prioritise choice.
+        if isinstance(state.get("star_bonus"), bool):
+            self._star.setChecked(state["star_bonus"])
 
     def to_step(self) -> VillageStep:
         star = self.star_bonus()
@@ -358,7 +536,10 @@ class _VillagePanel(QWidget):
             star_bonus=star,
             ranked_fill=self.ranked_fill(),
             upgrade_walls=self.upgrade_walls(),
+            upgrade_walls_always=self.upgrade_walls_always(),
             loot_prioritise=self.loot_prioritise(),
+            battle_timeout=self.battle_timeout(),
+            battle_timeout_seconds=self.battle_timeout_seconds(),
         )
 
 
@@ -407,6 +588,7 @@ class RunPage(QWidget):
 
         self._select_village(HOME)
         self._refresh_plan()
+        self.restore_state()
 
         self._controller.botStarted.connect(self._on_bot_started)
         self._controller.botFinished.connect(self._on_bot_finished_ui)
@@ -575,6 +757,56 @@ class RunPage(QWidget):
             "one back on.",
         )
 
+    # -- persistence ---------------------------------------------------------
+
+    def get_state(self) -> Dict[str, object]:
+        return {
+            "version": 1,
+            "rotate_accounts": self._rotating(),
+            "include": {k: self._is_included(k) for k in INCLUDE_KEYS},
+            "villages": {v: p.get_state() for v, p in self._panels.items()},
+        }
+
+    def save_state(self) -> None:
+        """Write the current choices to ``run_settings.json``. Never raises."""
+        try:
+            save_run_settings(self.get_state())
+        except Exception:
+            logger.exception("Could not save run settings")
+
+    def restore_state(self) -> None:
+        """Load ``run_settings.json`` into the controls; missing/bad values keep defaults."""
+        try:
+            state = load_run_settings()
+        except Exception:
+            logger.exception("Could not load run settings")
+            return
+        if not state:
+            return
+
+        villages = state.get("villages")
+        if isinstance(villages, dict):
+            for village, panel in self._panels.items():
+                panel.apply_state(villages.get(village))
+
+        if isinstance(state.get("rotate_accounts"), bool):
+            btn = self._accounts_group.button(1 if state["rotate_accounts"] else 0)
+            if btn is not None:
+                btn.setChecked(True)
+
+        include = state.get("include")
+        if isinstance(include, dict):
+            # Turn switches on before off, so the "a run can't be empty" guard in
+            # _on_include_toggled never fires mid-restore.
+            wanted = {k: include[k] for k in INCLUDE_KEYS if isinstance(include.get(k), bool)}
+            for key in sorted(wanted, key=lambda k: not wanted[k]):
+                self._include_switch(key).setChecked(wanted[key])
+
+        # Including a village selects its tab; open on the first village in the run.
+        included = self._included_villages()
+        self._select_village(included[0] if included else HOME)
+        self._refresh_plan()
+
     # -- start ---------------------------------------------------------------
 
     def build_plan(self) -> RunPlan:
@@ -676,6 +908,14 @@ class RunPage(QWidget):
             if not RankedAttackConfirmDialog.ask(self.window(), home_step.duration_seconds // 60):
                 return
 
+        if (
+            home_step is not None
+            and home_step.battle_timeout
+            and home_step.battle_timeout_seconds < BATTLE_TIMEOUT_WARN_BELOW
+        ):
+            if not confirm_short_battle_timeout(self.window()):
+                return
+
         builder_step = plan.step_for(BUILDER)
         if builder_step is not None and builder_step.loot_prioritise == "elixir":
             if not self._confirm_bb_elixir_prioritise():
@@ -684,6 +924,8 @@ class RunPage(QWidget):
         if plan.rotating and not self._confirm_rotation(plan):
             return
 
+        # Save on Start too, so the choices survive a crash, not only a clean close.
+        self.save_state()
         self._controller.start(plan)
 
     # -- misc ----------------------------------------------------------------

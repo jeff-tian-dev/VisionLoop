@@ -49,6 +49,35 @@ def show_bb_prioritise_help(parent: Optional[QWidget]) -> None:
     )
 
 
+def show_battle_timeout_help(parent: Optional[QWidget]) -> None:
+    QMessageBox.information(
+        parent,
+        "Timeout",
+        (
+            "Timeout keeps your battles going past 50% so you can reach the 70% event "
+            "reward. Instead of ending the battle as soon as End Battle appears, the bot "
+            "waits up to [Timer] seconds from the start of each attack. If the 70% reward "
+            "is claimed sooner, it ends the battle right away."
+        ),
+    )
+
+
+def confirm_short_battle_timeout(parent: Optional[QWidget]) -> bool:
+    """Warn that a short Timer likely misses the 70% reward. True = start anyway."""
+    box = QMessageBox(parent)
+    box.setWindowTitle("Timer is short")
+    box.setIcon(QMessageBox.Icon.Warning)
+    box.setText(
+        "Your Timer is under 25 seconds. That's probably too short to reach 70% "
+        "destruction, so you may miss the second event reward. We recommend 25 seconds or more."
+    )
+    start = box.addButton("Start anyway", QMessageBox.ButtonRole.AcceptRole)
+    back = box.addButton("Go back", QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(back)
+    box.exec()
+    return box.clickedButton() is start
+
+
 class RankedAttackConfirmDialog(QDialog):
     def __init__(self, parent: QWidget, minutes: int) -> None:
         super().__init__(parent)

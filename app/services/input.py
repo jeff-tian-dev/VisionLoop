@@ -2,7 +2,7 @@ import ctypes
 import time
 import random
 import math
-from typing import Tuple
+from typing import Callable, Optional, Tuple
 
 from app.services.window import WindowService, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, MK_LBUTTON, WM_MOUSEWHEEL, WHEEL_DELTA
 from app.utils.logger import setup_logger
@@ -16,6 +16,14 @@ class InputService:
         self.window_service = window_service
         self.stop_event = stop_event
         self.user32 = ctypes.windll.user32
+        # Runs before every click / click_at / mouse_down while set (e.g. the Bot's
+        # event-popup check during Home Village attacks). It may raise to abort the click.
+        self.before_click: Optional[Callable[[], None]] = None
+
+    def _run_before_click(self) -> None:
+        hook = self.before_click
+        if hook is not None:
+            hook()
 
     def _clamp_to_capture(self, x: int, y: int) -> Tuple[int, int]:
         """
@@ -60,6 +68,7 @@ class InputService:
 
     def click(self, x: int, y: int, pause: float = 1.0, rand: bool = True):
         """Performs a click with optional randomization and delay."""
+        self._run_before_click()
         if rand:
             x += random.randint(-15, 15)
             y += random.randint(-15, 15)
@@ -81,12 +90,14 @@ class InputService:
 
     def click_at(self, x: int, y: int, rand: bool = False):
         """Single mouse down/up at (x, y) with no delay (for chained clicks with custom timing)."""
+        self._run_before_click()
         if rand:
             x += random.randint(-15, 15)
             y += random.randint(-15, 15)
         self._inject_click(int(x), int(y))
 
     def mouse_down(self, x: int, y: int):
+        self._run_before_click()
         hwnd = self.window_service.hwnd
         if not hwnd: return
         self.user32.SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, self._make_lparam(x, y))

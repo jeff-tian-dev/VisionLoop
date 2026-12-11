@@ -36,6 +36,9 @@ class Settings(BaseSettings):
     email_from: str
     support_email: str = "clashautoloot@gmail.com"
 
+    # base64url Ed25519 seed; signs /v1/validate and /v1/trial/heartbeat responses (server/signing.py).
+    response_signing_key: str = ""
+
     duckdns_subdomain: str = "clashautoloot"
     duckdns_token: str = ""
 

@@ -1,6 +1,6 @@
 # VisionLoop
 
-A production Windows desktop application that automates Clash of Clans resource farming using a custom computer vision and Win32 input injection pipeline — deployed with a commercial licensing backend, SaaS billing, and a bundled PyInstaller distribution.
+A production Windows desktop application that automates Clash of Clans resource farming using a custom computer vision and Win32 input injection pipeline — deployed with a commercial licensing backend, SaaS billing, and a Nuitka-compiled distribution.
 
 ![Python](https://img.shields.io/badge/python-3.9+-blue.svg)
 ![Platform](https://img.shields.io/badge/platform-Windows-lightgrey.svg)
@@ -13,14 +13,14 @@ A production Windows desktop application that automates Clash of Clans resource 
 
 End-to-end software product:
 
-- **Windows desktop app** — Python / PySide6 (Qt), packaged as a self-contained `.exe` with PyInstaller (Tesseract bundled; no user install required for the shipped build).
+- **Windows desktop app** — Python / PySide6 (Qt), compiled to a native `.exe` with Nuitka (Tesseract bundled; no user install required for the shipped build).
 - **Computer vision loop** — real-time OpenCV template matching across two aspect-ratio asset packs, plus a Tesseract OCR pipeline for HUD numbers, builder-menu labels, and account name detection.
 - **Win32 input injection** — synthetic `SendMessage` mouse events sent directly to the game's child HWND, allowing the bot to run while the user is tabbed out.
 - **Commercial licensing backend** — FastAPI service with hardware-bound license key validation, machine fingerprinting via Windows registry + WMI, Stripe webhooks, Postgres, and rate limiting via SlowAPI.
 
 ### Desktop features
 
-- **Attack strategies** — Sneaky Goblins, Super Minions, or Valkyries (corner drag deployment, hero activation, earthquake placement).
+- **Attack strategies** — Sneaky Goblins, Super Minions, Valkyries, or Barch (corner drag deployment, hero activation, earthquake placement).
 - **Timed farming or Star Bonus mode** — run for N minutes, or farm until the star bonus is claimed.
 - **Ranked attack fill** — optional ranked battle path with a confirmation dialog.
 - **Upgrade walls** — when storages are full, OCR the builder menu for **Wall**, then template-match upgrade controls and spend gold/elixir.
@@ -47,7 +47,7 @@ All authored coordinates and image templates exist at two reference resolutions 
 - **OCR pipeline**: For the resource HUD (gold / elixir / dark elixir), builder **Wall** labels, and player name matching, a preprocessing chain runs before Tesseract: crop ROI → optional linear upscale (3× for HUD digits) → binarization → connected-component filtering → Tesseract `image_to_boxes` / `image_to_data` → word-box grouping → confidence filtering → parsing. The pipeline maps Tesseract pixel boxes back to screen coordinates after upscaling.
 
 ### Non-negative loot delta tracking
-Raw HUD OCR is noisy frame-to-frame. Rather than trusting absolute reads, `Bot` takes a diff snapshot immediately before each attack (and before wall upgrades when enabled) and accumulates only **non-negative deltas** across (gold, elixir, dark elixir). Negative deltas — which indicate an OCR misread or a wall upgrade spend — are logged with both snapshots but are never added to session totals. A `loot_callback` hook exists for UI integration; the current GUI does not display session totals (progress is written to `autoloot.log`).
+Raw HUD OCR is noisy frame-to-frame. Rather than trusting absolute reads, `Bot` takes a diff snapshot immediately before each attack (and before wall upgrades when enabled) and accumulates only **non-negative deltas** across (gold, elixir, dark elixir). Negative deltas — which indicate an OCR misread or a wall upgrade spend — are logged with both snapshots but are never added to session totals. A `loot_callback` hook exists for UI integration; the current GUI does not display session totals. Step-by-step progress (the status-bar messages) and errors with their tracebacks are both written to `%LOCALAPPDATA%\ClashAutoLoot\actions.log`.
 
 ### Human-like input injection
 All mouse events are posted via `SendMessage(WM_LBUTTONDOWN / WM_LBUTTONUP / WM_MOUSEMOVE)` directly to the game HWND. Drag paths use a randomized Bezier curve with ease-in/ease-out timing and per-call coordinate jitter. Coordinates are clamped to the captured window rect before encoding as `LPARAM`, preventing out-of-bounds messages on resize. This approach requires no cursor hooks and works with the window minimized or behind other windows.
@@ -139,18 +139,22 @@ templates/
 | Backend | FastAPI + asyncpg + Postgres |
 | Billing | Stripe (subscriptions + one-time, webhook lifecycle) |
 | Rate limiting | SlowAPI |
-| Packaging | PyInstaller (one-file exe, bundled Tesseract) |
+| Packaging | Nuitka (one-file exe or Inno Setup installer, bundled Tesseract); PyInstaller spec as fallback |
 | HTTP client | requests (client), httpx (server) |
 
-Client dependencies (`requirements.txt`): OpenCV, NumPy, Pillow, pytesseract, PySide6, PyInstaller, requests.
+Client dependencies (`requirements.txt`): OpenCV, NumPy, Pillow, pytesseract, PySide6, requests, cryptography; Nuitka (+ ordered-set, zstandard) for builds.
 
-### Build (PyInstaller)
+### Build (Nuitka — default)
 
-The local `ClashAutoLoot.spec` is not checked into git. When building the `.exe` after the PySide6 migration:
+`build_nuitka.py` compiles the app to native code with Nuitka (no recoverable Python bytecode) and bundles templates, assets and Tesseract. Needs the MSVC C++ build tools (Visual Studio 2022), and Inno Setup 6 for `--installer`.
 
-- Remove any `customtkinter` hidden-import / hook entries from the spec.
-- Add PySide6 collection, e.g. `collect_all('PySide6')` or `--collect-submodules PySide6`.
-- Ensure the Qt Windows platform plugin (`qwindows.dll`) is bundled (PyInstaller usually picks this up with `collect_all`).
+```bash
+python build_nuitka.py               # one-file exe: dist/ClashAutoLoot-<version>.exe
+python build_nuitka.py --installer   # installer:    dist/ClashAutoLoot-Setup-<version>.exe
+python build_nuitka.py --standalone  # folder only:  build/nuitka/main.dist/
+```
+
+`ClashAutoLoot.spec` (PyInstaller) is kept as a fallback only: `pip install pyinstaller`, then `python -m PyInstaller --noconfirm ClashAutoLoot.spec`.
 
 ---
 
@@ -163,12 +167,12 @@ pip install -r requirements.txt
 python -m app.main
 ```
 
-For OCR in development, install [UB-Mannheim Tesseract OCR](https://github.com/UB-Mannheim/tesseract/wiki) (default path `C:\Program Files\Tesseract-OCR\tesseract.exe`) or set `TESSERACT_CMD` to your `tesseract.exe`. The frozen `.exe` bundles Tesseract via `ClashAutoLoot.spec` — see the spec header for `TESSERACT_ROOT` when building.
+For OCR in development, install [UB-Mannheim Tesseract OCR](https://github.com/UB-Mannheim/tesseract/wiki) (default path `C:\Program Files\Tesseract-OCR\tesseract.exe`) or set `TESSERACT_CMD` to your `tesseract.exe`. The built `.exe` bundles Tesseract via `build_nuitka.py` — set `TESSERACT_ROOT` if it isn't installed in the default path.
 
-Build the executable:
+Build the executable (Nuitka, default):
 
 ```bash
-python -m PyInstaller --noconfirm ClashAutoLoot.spec
+python build_nuitka.py
 ```
 
 Backend deployment and database setup: [`server/SETUP.md`](server/SETUP.md).

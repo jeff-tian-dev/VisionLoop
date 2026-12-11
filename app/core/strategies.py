@@ -47,6 +47,11 @@ class AttackStrategy:
     def execute(self, frame, stop_event=None):
         raise NotImplementedError
 
+    def _status(self, msg: str, *, notice: bool = False) -> None:
+        cb = getattr(self, "status_callback", None)
+        if cb:
+            cb(msg, notice=notice)
+
     def _expand_loc(self, x: int, y: int) -> Tuple[int, int]:
         return x + random.randint(-10, 10), y + random.randint(-10, 10)
 
@@ -76,11 +81,13 @@ class AttackStrategy:
                 frame, "siegebarracks.png", threshold=0.7, region=roi
             )
         if ix:
+            self._status("Deploying the siege machine")
             deploy_point = self._get_hero_deploy_point(frame)
             self.input.click(ix, iy, pause=0.2, rand=False)
             self.input.click(*deploy_point, pause=0.2)
 
         # Loop 1: Deploy Heroes
+        self._status("Deploying heroes")
         for hero in heroes:
             bx, by = self.vision.find_template(
                 frame, f"{hero}.png", threshold=0.7, region=roi
@@ -99,6 +106,8 @@ class AttackStrategy:
             deployed_heroes.append((bx, by))
 
         # Loop 2: Activate Abilities
+        if deployed_heroes:
+            self._status("Using hero abilities")
         for (hx, hy) in deployed_heroes:
             self.input.click(hx, hy, pause=0.2)
             if self.stop_event:
@@ -448,6 +457,7 @@ class AttackStrategy:
         *,
         count: int = _EDRAG_COUNT,
         delay: float = _EDRAG_DELAY,
+        status: Optional[str] = None,
     ) -> bool:
         """Select troop in the bottom bar and click ``count`` points on the diamond perimeter."""
         ev = stop_event or self.stop_event
@@ -456,6 +466,8 @@ class AttackStrategy:
         if tx is None:
             return False
 
+        if status:
+            self._status(status)
         self.input.click(tx, ty, pause=0.3, rand=False)
         if ev and ev.wait(0.2):
             return True
@@ -470,7 +482,9 @@ class AttackStrategy:
     def deploy_golden_drags_if_present(self, frame, stop_event=None) -> bool:
         """Optional Super Dragon deploy after main troops, before heroes."""
         ev = stop_event or self.stop_event
-        if self._deploy_diamond_perimeter_troop(frame, "goldendrag.png", ev):
+        if self._deploy_diamond_perimeter_troop(
+            frame, "goldendrag.png", ev, status="Deploying golden dragons"
+        ):
             logger.info("Deployed golden dragons")
         return bool(ev and ev.is_set())
 
@@ -479,6 +493,7 @@ class AttackStrategy:
         roi = self.vision.bottom_half_region(frame)
         bx, by = self.vision.find_template(frame, "earthquake.png", region=roi)
         if bx:
+            self._status("Dropping earthquake spells")
             self.input.click(bx, by, pause=0.2)
             offset = int(self.config.get_scaled("earthquake", 400))
             ltr = self._earthquake_anchor_triplet(self._scaled_deployment_data(), offset)
@@ -543,8 +558,7 @@ class TroopSpamStrategy(AttackStrategy):
         if tx is None:
             msg = f"Troop {self.troop_name} not found!"
             logger.warning(msg)
-            if self.status_callback:
-                self.status_callback(msg)
+            self._status(msg, notice=True)
             return False
 
         # Match hero/siege clicks: no ±15px jitter — bar icons are tight; random misses the card.
@@ -640,8 +654,7 @@ class EdragStrategy(AttackStrategy):
         if not self._deploy_diamond_perimeter_troop(frame, "edrag.png", ev):
             msg = "Troop edrag not found!"
             logger.warning(msg)
-            if self.status_callback:
-                self.status_callback(msg)
+            self._status(msg, notice=True)
             return False
 
         if ev and ev.is_set():

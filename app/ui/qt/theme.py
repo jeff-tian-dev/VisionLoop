@@ -19,6 +19,7 @@ TOKENS = {
     "danger_hov": "#dc2626",
     "success": "#22c55e",
     "warning": "#f59e0b",
+    "caution": "#eab308",
     "neutral": "#3d4556",
     "neutral_hov": "#4d5566",
     "neutral_dark": "#2d3444",

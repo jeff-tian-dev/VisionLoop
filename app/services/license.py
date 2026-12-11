@@ -22,6 +22,8 @@ from typing import Callable, Optional
 
 import requests
 
+from .response_signing import UnverifiedResponseError, new_nonce, verified_body
+
 logger = logging.getLogger(__name__)
 
 # ─── Public API URL ───────────────────────────────────────────────────────────
@@ -53,6 +55,7 @@ _REASON_MESSAGES: dict[str, str] = {
     "invalid_format": "License key format is invalid. Use the exact key from your email (CLASH-…, letters and digits only).",
     "network_unreachable": "Could not reach the license server. Please check your internet connection.",
     "empty": "Please enter a license key and click Check Key.",
+    "update_required": "This version of Clash Auto Loot is no longer supported. Please download the latest version.",
 }
 
 
@@ -99,15 +102,19 @@ class LicenseClient:
         self._session.headers.update({"Content-Type": "application/json"})
 
     def validate(self, license_key: str, bot_version: str = "1.0.0") -> dict:
-        """Call /v1/validate. Returns parsed JSON dict.
+        """Call /v1/validate. Returns the server-signed response body.
 
-        Raises requests.RequestException on network error.
+        Raises requests.RequestException on network error, UnverifiedResponseError when the
+        response isn't validly signed for this request.
         """
         normalized_key = license_key.strip().upper()
+        fingerprint = HardwareFingerprint.compute()
+        nonce = new_nonce()
         payload = {
             "license_key": normalized_key,
-            "machine_fingerprint": HardwareFingerprint.compute(),
+            "machine_fingerprint": fingerprint,
             "bot_version": bot_version,
+            "nonce": nonce,
         }
         resp = self._session.post(
             self._validate_url,
@@ -115,7 +122,17 @@ class LicenseClient:
             timeout=(5, 10),
         )
         resp.raise_for_status()
-        return resp.json()
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise UnverifiedResponseError("response is not JSON") from exc
+        return verified_body(
+            data,
+            endpoint="validate",
+            nonce=nonce,
+            machine_fingerprint=fingerprint,
+            license_key=normalized_key,
+        )
 
     def unpair(self, license_key: str, bot_version: str = "1.0.0") -> dict:
         """POST /v1/unpair. Returns {\"ok\": bool, optional \"reason\"}. Raises on HTTP/network."""
@@ -209,6 +226,7 @@ class LicenseManager:
         self._reason: str = "empty"
         self._license_key: str = ""
         self._expires_at_raw: Optional[object] = None  # ISO string from API, or None = lifetime
+        self._server_message: str = ""  # optional text from a signed INVALID response
 
         # Retry tracking
         self._retry_start: float = 0.0
@@ -235,7 +253,11 @@ class LicenseManager:
 
     @property
     def user_message(self) -> str:
-        return _REASON_MESSAGES.get(self.reason, "License key is invalid.")
+        with self._lock:
+            reason, server_message = self._reason, self._server_message
+        if server_message:
+            return server_message
+        return _REASON_MESSAGES.get(reason, "License key is invalid.")
 
     @property
     def license_expiry_subcaption(self) -> str:
@@ -382,10 +404,12 @@ class LicenseManager:
         reason: str,
         *,
         expires_at: Optional[object] = None,
+        server_message: str = "",
     ) -> None:
         """Mutate state only. Caller must hold :attr:`_lock`; do not call UI from here."""
         self._state = state
         self._reason = reason
+        self._server_message = server_message
         if state == LicenseState.VALID:
             self._expires_at_raw = expires_at
         elif state != LicenseState.STALE:
@@ -434,12 +458,19 @@ class LicenseManager:
                 save_key(persisted)
                 self._notify_state_change(LicenseState.VALID, "ok")
             else:
-                reason = result.get("reason", "invalid")
+                reason = str(result.get("reason") or "invalid")
+                message = result.get("message")
                 with self._lock:
-                    self._apply_state_locked(LicenseState.INVALID, reason)
+                    self._apply_state_locked(
+                        LicenseState.INVALID,
+                        reason,
+                        server_message=message if isinstance(message, str) else "",
+                    )
                 self._notify_state_change(LicenseState.INVALID, reason)
 
-        except requests.RequestException as exc:
+        except (requests.RequestException, UnverifiedResponseError) as exc:
+            # An unverifiable response is handled like an outage: a fake server or tampered
+            # reply never unlocks the bot, and a real server hiccup recovers on retry.
             if (
                 isinstance(exc, requests.HTTPError)
                 and exc.response is not None
@@ -454,7 +485,10 @@ class LicenseManager:
                 self._notify_state_change(LicenseState.INVALID, "invalid_format")
                 return
 
-            logger.warning("License validation network error: %s", exc)
+            if isinstance(exc, UnverifiedResponseError):
+                logger.warning("License response failed verification: %s", exc)
+            else:
+                logger.warning("License validation network error: %s", exc)
             now = time.monotonic()
             if self._retry_start == 0.0:
                 self._retry_start = now

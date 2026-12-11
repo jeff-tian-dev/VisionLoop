@@ -3,7 +3,11 @@ import sys
 from pathlib import Path
 
 def get_resource_path(relative_path: str) -> Path:
-    """Get absolute path to resource, works for dev and for PyInstaller."""
+    """Get absolute path to resource; works in dev, Nuitka builds and PyInstaller builds.
+
+    Nuitka keeps ``__file__`` relative to the bundle root, so the dev-mode branch also
+    covers Nuitka; ``sys._MEIPASS`` only exists in PyInstaller builds.
+    """
     try:
         base_path = Path(sys._MEIPASS) # type: ignore
     except Exception:
@@ -22,10 +26,10 @@ def get_user_app_data_dir() -> Path:
     return Path.home() / ".local" / "share" / "ClashAutoLoot"
 
 
-def get_autoloot_log_path() -> Path:
-    """Path to the rotating ``autoloot.log`` (alongside saved license data)."""
+def get_actions_log_path() -> Path:
+    """Path to the app's one rotating log, ``actions.log``: bot steps and errors."""
     ensure_dir(get_user_app_data_dir())
-    return get_user_app_data_dir() / "autoloot.log"
+    return get_user_app_data_dir() / "actions.log"
 
 
 def get_template_path(template_name: str) -> Path:

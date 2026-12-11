@@ -91,7 +91,7 @@ class UpgradeCostRednessPair:
     elixir: UpgradeCostIconRedness
 
 
-# Battle bar UI (troops, spells, heroes, siege), settings, and end-of-battle controls sit on the lower half.
+# Lower-half UI: battle bar, troop/machine slots and the Okay button. Builder portraits are bottom-right.
 BOTTOM_HALF_BOT_TEMPLATES = frozenset(
     {
         "attack.png",
@@ -101,12 +101,10 @@ BOTTOM_HALF_BOT_TEMPLATES = frozenset(
         "rankedattackconfirm.png",
         "surrender.png",
         "endbattle.png",
-        "settings.png",
-        "addwall.png",
         "addwallfake.png",
-        "removewall.png",
         "removewallfake.png",
         "upgrademore.png",
+        "upgrademore1920x1080.png",
         "babydragon.png",
         "nightwitch.png",
         "findnow.png",
@@ -114,18 +112,41 @@ BOTTOM_HALF_BOT_TEMPLATES = frozenset(
         "bbstar.png",
         "battlemachine.png",
         "flyingmachine.png",
+        "okay.png",
     }
 )
 
-# Builder portraits (HV vs BB) sit in the upper HUD; keep matching top-only to dodge village floor.
+# Add/remove wall buttons sit low on the upgrade bar; search only the bottom third.
+BOTTOM_THIRD_BOT_TEMPLATES = frozenset(
+    {
+        "addwall.png",
+        "removewall.png",
+    }
+)
+
+# Upper HUD: elixir carts and the profile button. Builder portraits are bottom-right.
 TOP_HALF_BOT_TEMPLATES = frozenset(
     {
-        "mbuilder.png",
-        "builder.png",
-        "gbuilder.png",
         "fullecart.png",
         "fullecart2.png",
         "fullecart3.png",
+        "profile.png",
+        "settings.png",
+        "changeuser.png",
+    }
+)
+
+# Corner quadrants (each a quarter of the screen). Add a template here to search only that
+# corner; a template should be in at most one of the region sets in this module.
+TOP_LEFT_BOT_TEMPLATES: frozenset[str] = frozenset()
+TOP_RIGHT_BOT_TEMPLATES: frozenset[str] = frozenset()
+BOTTOM_LEFT_BOT_TEMPLATES: frozenset[str] = frozenset()
+# HV/BB builder portraits: seen at x≈0.76–0.93, y≈0.78–0.92 of the screen.
+BOTTOM_RIGHT_BOT_TEMPLATES: frozenset[str] = frozenset(
+    {
+        "builder.png",
+        "gbuilder.png",
+        "mbuilder.png",
     }
 )
 
@@ -145,10 +166,16 @@ _TOP_CENTER_MENU_SQUARE_SIDE_AT_BASELINE: Dict[str, int] = {
     ASPECT_16_9: 1000,  # 2560×1440
 }
 
+# Right-side builder list width at each aspect baseline (2560 wide). Full frame height.
+_BUILDER_LIST_WIDTH_AT_BASELINE: Dict[str, int] = {
+    ASPECT_16_10: 700,  # 2560×1600
+    ASPECT_16_9: 700,  # 2560×1440
+}
+
 # Keep-range for CC ink in :meth:`ocr_letters_top_center` / wall-label OCR at baseline (not HUD).
 _WALL_MENU_LETTER_CC_AT_BASELINE: Dict[str, Tuple[int, int]] = {
-    ASPECT_16_10: (40, 400),  # 2560×1600 — drop blobs < 40 or > 400 px²
-    ASPECT_16_9: (30, 350),  # 2560×1440
+    ASPECT_16_10: (80, 800),  # 2560×1600 — drop blobs < 80 or > 800 px²
+    ASPECT_16_9: (60, 600),  # 2560×1440 — drop blobs < 60 or > 600 px²
 }
 
 
@@ -194,10 +221,36 @@ class VisionService:
         return cv2.resize(template, (new_w, new_h), interpolation=interp)
 
     @staticmethod
+    def _resize_template_from_size(
+        template: np.ndarray,
+        screen_img: np.ndarray,
+        authored_w: int,
+        authored_h: int,
+    ) -> np.ndarray:
+        """Resize a template authored at ``authored_w``×``authored_h`` to the capture size."""
+        h, w = screen_img.shape[:2]
+        sx = w / float(max(1, int(authored_w)))
+        sy = h / float(max(1, int(authored_h)))
+        if abs(sx - 1.0) < 0.001 and abs(sy - 1.0) < 0.001:
+            return template
+        t_h, t_w = template.shape[:2]
+        new_w = max(1, int(round(t_w * sx)))
+        new_h = max(1, int(round(t_h * sy)))
+        interp = cv2.INTER_AREA if min(sx, sy) < 1.0 else cv2.INTER_CUBIC
+        return cv2.resize(template, (new_w, new_h), interpolation=interp)
+
+    @staticmethod
     def bottom_half_region(screen_img: np.ndarray) -> Tuple[int, int, int, int]:
         """ROI (x, y, w, h) covering the bottom half of the screenshot."""
         h, w = screen_img.shape[:2]
         y0 = h // 2
+        return (0, y0, w, h - y0)
+
+    @staticmethod
+    def bottom_third_region(screen_img: np.ndarray) -> Tuple[int, int, int, int]:
+        """ROI (x, y, w, h) covering the bottom third of the screenshot."""
+        h, w = screen_img.shape[:2]
+        y0 = (h * 2) // 3
         return (0, y0, w, h - y0)
 
     @staticmethod
@@ -215,12 +268,35 @@ class VisionService:
         return (x0, 0, w - x0, h)
 
     @staticmethod
+    def _quadrant_region(
+        screen_img: np.ndarray, *, right: bool, bottom: bool
+    ) -> Tuple[int, int, int, int]:
+        """ROI (x, y, w, h) for one quarter; odd sizes give the extra pixel to the right/bottom."""
+        h, w = screen_img.shape[:2]
+        mx, my = w // 2, h // 2
+        x0, x1 = (mx, w) if right else (0, mx)
+        y0, y1 = (my, h) if bottom else (0, my)
+        return (x0, y0, x1 - x0, y1 - y0)
+
+    @staticmethod
+    def top_left_quadrant_region(screen_img: np.ndarray) -> Tuple[int, int, int, int]:
+        """ROI (x, y, w, h) covering the top-left quarter of the screenshot."""
+        return VisionService._quadrant_region(screen_img, right=False, bottom=False)
+
+    @staticmethod
     def top_right_quadrant_region(screen_img: np.ndarray) -> Tuple[int, int, int, int]:
         """ROI (x, y, w, h) covering the top-right quarter of the screenshot."""
-        h, w = screen_img.shape[:2]
-        x0 = w // 2
-        y1 = h // 2
-        return (x0, 0, w - x0, y1)
+        return VisionService._quadrant_region(screen_img, right=True, bottom=False)
+
+    @staticmethod
+    def bottom_left_quadrant_region(screen_img: np.ndarray) -> Tuple[int, int, int, int]:
+        """ROI (x, y, w, h) covering the bottom-left quarter of the screenshot."""
+        return VisionService._quadrant_region(screen_img, right=False, bottom=True)
+
+    @staticmethod
+    def bottom_right_quadrant_region(screen_img: np.ndarray) -> Tuple[int, int, int, int]:
+        """ROI (x, y, w, h) covering the bottom-right quarter of the screenshot."""
+        return VisionService._quadrant_region(screen_img, right=True, bottom=True)
 
     @staticmethod
     def find_template(
@@ -230,10 +306,14 @@ class VisionService:
         region: Optional[Tuple[int, int, int, int]] = None,
         *,
         scale_template: bool = True,
+        scale_from: Optional[Tuple[int, int]] = None,
     ) -> Tuple[Optional[int], Optional[int]]:
         """
         Finds a single occurrence of a template in the screen image.
         Returns (center_x, center_y) or (None, None).
+
+        ``scale_from`` is an authored ``(width, height)`` to scale from instead of the
+        aspect baseline. ``scale_template`` is ignored when ``scale_from`` is set.
         """
         try:
             template_path = str(get_template_path(template_name))
@@ -241,7 +321,11 @@ class VisionService:
             if template is None:
                 logger.error(f"Template not found: {template_path}")
                 return None, None
-            if scale_template:
+            if scale_from is not None:
+                template = VisionService._resize_template_from_size(
+                    template, screen_img, scale_from[0], scale_from[1]
+                )
+            elif scale_template:
                 template = VisionService._resize_template_for_screen(template, screen_img)
 
             if region:
@@ -442,42 +526,19 @@ class VisionService:
         return best_x, best_y
 
     @staticmethod
-    def lime_fraction(
-        bgr: np.ndarray,
-        *,
-        hue_lo: int = 35,
-        hue_hi: int = 90,
-        sat_floor: int = 80,
-        val_floor: int = 80,
-    ) -> float:
-        """
-        Fraction of pixels in lime/chartreuse hue (OpenCV H 0–179) with saturation
-        and value at least ``sat_floor`` / ``val_floor``.
-        """
-        if bgr is None or bgr.size == 0 or bgr.ndim != 3:
-            return 0.0
-        hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
-        sf = max(0, min(255, int(sat_floor)))
-        vf = max(0, min(255, int(val_floor)))
-        mask = cv2.inRange(hsv, (int(hue_lo), sf, vf), (int(hue_hi), 255, 255))
-        total = int(bgr.shape[0]) * int(bgr.shape[1])
-        return float(cv2.countNonZero(mask)) / float(total) if total > 0 else 0.0
-
-    @staticmethod
     def find_active_addwall(
         screen_img: np.ndarray,
         region: Optional[Tuple[int, int, int, int]] = None,
         *,
         template_threshold: float = 0.75,
-        lime_threshold: float = 0.30,
+        red_threshold: float = 0.30,
         max_matches: int = 32,
     ) -> Tuple[Optional[int], Optional[int]]:
         """
-        Locate an active (lime green) add-wall control via ``addwall.png`` template
-        matching plus per-hit lime color verification.
+        Locate an add-wall control via ``addwall.png`` template matching.
 
-        Returns the **rightmost** center among hits that pass both ``template_threshold``
-        and ``lime_threshold``, or ``(None, None)`` when none qualify.
+        A hit is kept when its red-pixel fraction is at most ``red_threshold``.
+        Returns the **rightmost** center among those hits, or ``(None, None)``.
         """
         matches = VisionService._find_template_matches(
             screen_img,
@@ -497,7 +558,7 @@ class VisionService:
             x1 = max(0, min(int(left) + int(tw), frame_w))
             y1 = max(0, min(int(top) + int(th), frame_h))
             crop = screen_img[y0:y1, x0:x1]
-            if VisionService.lime_fraction(crop) < lime_threshold:
+            if VisionService.red_hue_fraction(crop) > red_threshold:
                 continue
             passing.append((int(left) + int(tw) // 2, int(top) + int(th) // 2))
 
@@ -620,20 +681,89 @@ class VisionService:
         return None, None
 
     @staticmethod
+    def find_active_bgoldfull(
+        screen_img: np.ndarray,
+        region: Optional[Tuple[int, int, int, int]] = None,
+        *,
+        template_threshold: float = 0.85,
+        yellow_threshold: float = 0.50,
+        max_matches: int = 8,
+    ) -> Tuple[Optional[int], Optional[int]]:
+        """
+        Locate a full Builder Base gold storage icon via ``bgoldfull.png`` template
+        matching plus per-hit yellow color verification.
+        """
+        matches = VisionService._find_template_matches(
+            screen_img,
+            "bgoldfull.png",
+            template_threshold,
+            region,
+            max_matches=max_matches,
+        )
+        if not matches:
+            return None, None
+
+        frame_h, frame_w = screen_img.shape[:2]
+        for left, top, tw, th, _score in sorted(matches, key=lambda m: m[4], reverse=True):
+            x0 = max(0, min(int(left), frame_w))
+            y0 = max(0, min(int(top), frame_h))
+            x1 = max(0, min(int(left) + int(tw), frame_w))
+            y1 = max(0, min(int(top) + int(th), frame_h))
+            crop = screen_img[y0:y1, x0:x1]
+            if VisionService.yellow_fraction(crop) < yellow_threshold:
+                continue
+            return int(left) + int(tw) // 2, int(top) + int(th) // 2
+        return None, None
+
+    @staticmethod
+    def find_active_belixirfull(
+        screen_img: np.ndarray,
+        region: Optional[Tuple[int, int, int, int]] = None,
+        *,
+        template_threshold: float = 0.85,
+        pink_threshold: float = 0.50,
+        max_matches: int = 8,
+    ) -> Tuple[Optional[int], Optional[int]]:
+        """
+        Locate a full Builder Base elixir storage icon via ``belixirfull.png`` template
+        matching plus per-hit pink color verification.
+        """
+        matches = VisionService._find_template_matches(
+            screen_img,
+            "belixirfull.png",
+            template_threshold,
+            region,
+            max_matches=max_matches,
+        )
+        if not matches:
+            return None, None
+
+        frame_h, frame_w = screen_img.shape[:2]
+        for left, top, tw, th, _score in sorted(matches, key=lambda m: m[4], reverse=True):
+            x0 = max(0, min(int(left), frame_w))
+            y0 = max(0, min(int(top), frame_h))
+            x1 = max(0, min(int(left) + int(tw), frame_w))
+            y1 = max(0, min(int(top) + int(th), frame_h))
+            crop = screen_img[y0:y1, x0:x1]
+            if VisionService.pink_fraction(crop) < pink_threshold:
+                continue
+            return int(left) + int(tw) // 2, int(top) + int(th) // 2
+        return None, None
+
+    @staticmethod
     def find_active_removewall(
         screen_img: np.ndarray,
         region: Optional[Tuple[int, int, int, int]] = None,
         *,
         template_threshold: float = 0.75,
-        yellow_threshold: float = 0.30,
+        red_threshold: float = 0.30,
         max_matches: int = 32,
     ) -> Tuple[Optional[int], Optional[int]]:
         """
-        Locate an active (yellow) remove-wall control via ``removewall.png`` template
-        matching plus per-hit yellow color verification.
+        Locate a remove-wall control via ``removewall.png`` template matching.
 
-        Returns the **leftmost** center among hits that pass both ``template_threshold``
-        and ``yellow_threshold``, or ``(None, None)`` when none qualify.
+        A hit is kept when its red-pixel fraction is at most ``red_threshold``.
+        Returns the **leftmost** center among those hits, or ``(None, None)``.
         """
         matches = VisionService._find_template_matches(
             screen_img,
@@ -653,13 +783,57 @@ class VisionService:
             x1 = max(0, min(int(left) + int(tw), frame_w))
             y1 = max(0, min(int(top) + int(th), frame_h))
             crop = screen_img[y0:y1, x0:x1]
-            if VisionService.yellow_fraction(crop) < yellow_threshold:
+            if VisionService.red_hue_fraction(crop) > red_threshold:
                 continue
             passing.append((int(left) + int(tw) // 2, int(top) + int(th) // 2))
 
         if not passing:
             return None, None
         return min(passing, key=lambda pt: pt[0])
+
+    @staticmethod
+    def find_active_upgrademore(
+        screen_img: np.ndarray,
+        region: Optional[Tuple[int, int, int, int]] = None,
+        *,
+        template_threshold: float = 0.8,
+        red_threshold: float = 0.40,
+        max_matches: int = 8,
+    ) -> Tuple[Optional[int], Optional[int]]:
+        """
+        Locate Upgrade More. A hit is kept when its red-pixel fraction is at most
+        ``red_threshold``. Returns the highest-scoring passing center, or ``(None, None)``.
+
+        A capture within 40 px of 1920×1080 uses ``upgrademore1920x1080.png`` at native
+        size. Every other size uses ``upgrademore.png``, scaled from the 16:9 baseline.
+        """
+        frame_h, frame_w = screen_img.shape[:2]
+        native_1080 = abs(frame_w - 1920) <= 40 and abs(frame_h - 1080) <= 40
+        template_name = (
+            "upgrademore1920x1080.png" if native_1080 else "upgrademore.png"
+        )
+        matches = VisionService._find_template_matches(
+            screen_img,
+            template_name,
+            template_threshold,
+            region,
+            max_matches=max_matches,
+            scale_template=not native_1080,
+        )
+        if not matches:
+            return None, None
+
+        frame_h, frame_w = screen_img.shape[:2]
+        for left, top, tw, th, _score in matches:
+            x0 = max(0, min(int(left), frame_w))
+            y0 = max(0, min(int(top), frame_h))
+            x1 = max(0, min(int(left) + int(tw), frame_w))
+            y1 = max(0, min(int(top) + int(th), frame_h))
+            crop = screen_img[y0:y1, x0:x1]
+            if VisionService.red_hue_fraction(crop) > red_threshold:
+                continue
+            return int(left) + int(tw) // 2, int(top) + int(th) // 2
+        return None, None
 
     @staticmethod
     def scaled_multiupgrade_cost_redness_above(screen_w: int, screen_h: int) -> Tuple[int, int, int]:
@@ -770,6 +944,7 @@ class VisionService:
         *,
         max_matches: int = 2,
         suppress_pad_frac: float = 0.5,
+        scale_template: bool = True,
     ) -> List[Tuple[int, int, int, int, float]]:
         """Up to ``max_matches`` non-overlapping ``matchTemplate`` hits: ``(left, top, t_w, t_h, score)``."""
         try:
@@ -778,7 +953,8 @@ class VisionService:
             if template is None:
                 logger.error(f"Template not found: {template_path}")
                 return []
-            template = VisionService._resize_template_for_screen(template, screen_img)
+            if scale_template:
+                template = VisionService._resize_template_for_screen(template, screen_img)
 
             if region:
                 x, y, w, h = region
@@ -818,6 +994,42 @@ class VisionService:
         except Exception as e:
             logger.error(f"Error in _find_template_matches ({template_name}): {e}")
             return []
+
+    @staticmethod
+    def find_color_checked_template(
+        screen_img: np.ndarray,
+        template_name: str,
+        threshold: float = 0.8,
+        region: Optional[Tuple[int, int, int, int]] = None,
+        *,
+        # 100 ≈ ±30% brightness on breturnhomefallback; nearest non-button patch measured ~175
+        max_color_dist: float = 100.0,
+        max_matches: int = 8,
+    ) -> Tuple[Optional[int], Optional[int]]:
+        """
+        Best match whose mean BGR is within ``max_color_dist`` of the template's mean.
+
+        TM_CCOEFF_NORMED is mean-normalised, so a featureless template (e.g. a plain
+        gradient swatch) scores high on any patch with the same shading regardless of
+        colour. Walk the top non-overlapping hits and keep the first one of the right colour.
+        Returns ``(center_x, center_y)`` or ``(None, None)``.
+        """
+        template = cv2.imread(str(get_template_path(template_name)))
+        if template is None:
+            logger.error(f"Template not found: {template_name}")
+            return None, None
+        tpl_mean = template.reshape(-1, 3).mean(axis=0)
+        matches = VisionService._find_template_matches(
+            screen_img, template_name, threshold, region, max_matches=max_matches
+        )
+        for left, top, t_w, t_h, _score in matches:
+            patch = screen_img[top : top + t_h, left : left + t_w]
+            if patch.size == 0:
+                continue
+            dist = float(np.linalg.norm(patch.reshape(-1, 3).mean(axis=0) - tpl_mean))
+            if dist <= max_color_dist:
+                return left + t_w // 2, top + t_h // 2
+        return None, None
 
     @staticmethod
     def _upgrade_cost_redness_for_template_rect(
@@ -1037,8 +1249,8 @@ class VisionService:
         aspect_key: Optional[str] = None,
     ) -> Tuple[int, int]:
         """
-        ``(min_area, max_area)`` for wall / builder-menu letter OCR — **16:10** → 40 / 400 @ 2560×1600;
-        **16:9** → 35 / 350 @ 2560×1440. Scales by ``(screen_w / ref_w) * (screen_h / ref_h)``.
+        ``(min_area, max_area)`` for wall / builder-menu letter OCR — **16:10** → 80 / 800 @ 2560×1600;
+        **16:9** → 60 / 600 @ 2560×1440. Scales by ``(screen_w / ref_w) * (screen_h / ref_h)``.
         """
         key = aspect_key or resolve_aspect_key(int(screen_w), int(screen_h))
         if key is None or key not in ASPECT_BASELINE:
@@ -1731,6 +1943,9 @@ class VisionService:
     )
     # :meth:`find_wall_labels_top_center_ocr` only; full-alphabet whitelist so W→h confusion is avoided.
     _TESSERACT_WALL_LABEL_SPARSE = "--psm 11 -c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+    # "Wall" in the game font often OCRs with a stray i / swapped l (e.g. "Waillx", "Wail");
+    # accept "wa" + up to three i/l glyphs. No other builder-list label contains "wa" + i/l.
+    _WALL_LABEL_RE = re.compile(r"wa[il]?[il]{2}", re.IGNORECASE)
 
     @staticmethod
     def numbers_hud_roi_top_right(screen_w: int, screen_h: int) -> Tuple[int, int, int, int]:
@@ -1783,10 +1998,34 @@ class VisionService:
         return (x, y, rw, rh)
 
     @staticmethod
+    def builder_list_roi(
+        screen_w: int,
+        screen_h: int,
+        *,
+        aspect_key: Optional[str] = None,
+    ) -> Tuple[int, int, int, int]:
+        """
+        Right-side builder list: full frame height, about **700 px** wide at 2560.
+
+        Returns ``(x, y, w, h)`` anchored to the right edge. Width scales with capture width.
+        """
+        sw = max(1, int(screen_w))
+        sh = max(1, int(screen_h))
+        key = aspect_key or resolve_aspect_key(sw, sh)
+        if key is None or key not in ASPECT_BASELINE:
+            key = ASPECT_16_10
+        base_w = int(_BUILDER_LIST_WIDTH_AT_BASELINE.get(key, 700))
+        ref_w, _ref_h = ASPECT_BASELINE[key]
+        rw = max(1, min(sw, int(round(base_w * sw / float(ref_w)))))
+        x = max(0, sw - rw)
+        return (x, 0, rw, sh)
+
+    @staticmethod
     def ocr_letters_top_center(
         screen_img: np.ndarray,
         *,
         side: Optional[int] = None,
+        region: Optional[Tuple[int, int, int, int]] = None,
         min_confidence: int = 0,
         white_text: bool = True,
         brightness_floor: Optional[int] = None,
@@ -1797,18 +2036,22 @@ class VisionService:
         save_preprocess_png: Optional[Path] = None,
     ) -> List[OcrWordBox]:
         """
-        **Builder-menu style OCR:** crop a :meth:`top_middle_square_roi`, run the same preprocess +
-        optional CC path as HUD numbers (CC defaults: :meth:`scaled_wall_menu_cc_ink_bounds`),
+        **Builder-menu style OCR:** crop ``region`` or a :meth:`top_middle_square_roi`, run the same
+        preprocess + optional CC path as HUD numbers (CC defaults: :meth:`scaled_wall_menu_cc_ink_bounds`),
         then Tesseract with :data:`_TESSERACT_LETTERS_SPARSE`
         (PSM 11 + A–Z whitelist). Returns letter-only word boxes in **full-frame** coordinates.
 
-        ``side`` omitted → resolution-scaled menu square (~1000 @ 2560).
+        ``region`` omitted and ``side`` omitted → resolution-scaled menu square (~1000 @ 2560).
         """
         if screen_img is None or screen_img.size == 0:
             return []
         h_s, w_s = screen_img.shape[:2]
         aspect_k = resolve_aspect_key(w_s, h_s)
-        roi = VisionService.top_middle_square_roi(w_s, h_s, side=side, aspect_key=aspect_k)
+        roi = (
+            region
+            if region is not None
+            else VisionService.top_middle_square_roi(w_s, h_s, side=side, aspect_key=aspect_k)
+        )
         cfg = (
             VisionService._TESSERACT_LETTERS_SPARSE.strip()
             if tesseract_config is None
@@ -1857,16 +2100,25 @@ class VisionService:
         cc_max_area: Optional[int] = None,
         tesseract_config: Optional[str] = None,
         save_debug_preprocess: bool = False,
+        belixirwall_y_tolerance_px: Optional[float] = None,
     ) -> Optional[Tuple[int, int]]:
         """
-        Same pipeline as :meth:`ocr_letters_top_center`, with Tesseract limited to **walWAL** unless
-        ``tesseract_config`` overrides. Returns the **center** ``(x, y)`` of the OCR word whose text
-        contains **wall** (case-insensitive), **lowest on the screen** (largest ``top + height``).
-        ``None`` if no such word. Coordinates are the full word box from Tesseract.
+        Same pipeline as :meth:`ocr_letters_top_center`, cropped to :meth:`builder_list_roi` (the
+        right-side list, ~700 px wide at 2560, full height). Returns the **center** ``(x, y)`` of
+        the OCR word whose text matches :data:`_WALL_LABEL_RE` (**wall**, tolerant of common
+        misreads like ``Waill``; case-insensitive), **highest on the screen**
+        (smallest ``top``). ``None`` if no such word. Coordinates are the full word box
+        from Tesseract. ``side`` is unused; the list width is fixed.
+
+        When ``belixirwall_y_tolerance_px`` is set, a wall word counts only if its vertical
+        midpoint is within that many pixels of the midpoint of **any** ``belixirwall.png`` hit
+        on the full frame. Among words that pass, the highest (smallest center y) is returned.
 
         When ``save_debug_preprocess`` is ``True``, writes the binarized ROI to
         ``glyph_debug/wall_find_preprocess.png`` under the app resource root.
         """
+        if screen_img is None or screen_img.size == 0:
+            return None
         cfg = (
             VisionService._TESSERACT_WALL_LABEL_SPARSE.strip()
             if tesseract_config is None
@@ -1877,9 +2129,12 @@ class VisionService:
             if save_debug_preprocess
             else None
         )
+        _ = side  # builder list width is fixed (~700 px); kept for existing callers
+        h_s, w_s = screen_img.shape[:2]
+        list_roi = VisionService.builder_list_roi(w_s, h_s)
         words = VisionService.ocr_letters_top_center(
             screen_img,
-            side=side,
+            region=list_roi,
             min_confidence=min_confidence,
             white_text=white_text,
             brightness_floor=brightness_floor,
@@ -1889,10 +2144,31 @@ class VisionService:
             tesseract_config=cfg,
             save_preprocess_png=debug_png,
         )
-        matches = [b for b in words if "wall" in b.text.lower()]
+        matches = [b for b in words if VisionService._WALL_LABEL_RE.search(b.text)]
         if not matches:
             return None
-        best = max(matches, key=lambda b: b.top + b.height)
+        if belixirwall_y_tolerance_px is not None:
+            icon_centers = VisionService.find_all_template_centers(
+                screen_img,
+                "belixirwall.png",
+                threshold=0.8,
+                max_matches=48,
+                suppress_pad_frac=0.15,
+            )
+            tol = float(belixirwall_y_tolerance_px)
+            matches = [
+                b
+                for b in matches
+                if any(
+                    abs(VisionService._ocr_word_y_center(b) - float(cy)) <= tol
+                    for _cx, cy in icon_centers
+                )
+            ]
+            if not matches:
+                return None
+            best = min(matches, key=VisionService._ocr_word_y_center)
+            return best.center
+        best = min(matches, key=lambda b: b.top)
         return best.center
 
     @staticmethod

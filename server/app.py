@@ -31,6 +31,7 @@ from .db import (
 from .fingerprint import is_valid_fingerprint
 from .keys import LICENSE_KEY_RE
 from .settings import get_settings
+from .signing import NONCE_RE, attach_signature, check_signing_key
 from .stripe_webhook import process_webhook
 
 logger = logging.getLogger(__name__)
@@ -47,6 +48,7 @@ limiter = Limiter(key_func=get_remote_address)
 async def lifespan(app: FastAPI):
     settings = get_settings()
     stripe.api_key = settings.stripe_secret_key
+    check_signing_key()
     await init_pool()
     yield
     await close_pool()
@@ -80,6 +82,22 @@ class ValidateRequest(BaseModel):
         if not is_valid_fingerprint(v):
             raise ValueError("Invalid machine fingerprint format")
         return v
+
+
+def _check_nonce(v: str | None) -> str | None:
+    if v is not None and not NONCE_RE.match(v):
+        raise ValueError("Invalid nonce format")
+    return v
+
+
+class SignedValidateRequest(ValidateRequest):
+    # Sent by clients that verify response signatures; old clients omit it.
+    nonce: str | None = None
+
+    @field_validator("nonce")
+    @classmethod
+    def validate_nonce(cls, v: str | None) -> str | None:
+        return _check_nonce(v)
 
 
 class UnpairRequest(ValidateRequest):
@@ -136,6 +154,12 @@ class TrialHeartbeatRequest(BaseModel):
     machine_fingerprint: str
     elapsed_seconds: int = 0
     bot_version: str = "unknown"
+    nonce: str | None = None
+
+    @field_validator("nonce")
+    @classmethod
+    def validate_nonce(cls, v: str | None) -> str | None:
+        return _check_nonce(v)
 
     @field_validator("machine_fingerprint")
     @classmethod
@@ -384,7 +408,7 @@ async def billing_portal(request: Request, body: PortalRequest) -> dict:
 
 @app.post("/v1/validate")
 @limiter.limit("30/minute")
-async def validate(request: Request, body: ValidateRequest) -> dict:
+async def validate(request: Request, body: SignedValidateRequest) -> dict:
     client_ip = get_remote_address(request)
 
     try:
@@ -410,10 +434,20 @@ async def validate(request: Request, body: ValidateRequest) -> dict:
     reason = result.get("reason")
     if reason:
         out["reason"] = reason
+    message = result.get("message")
+    if message:
+        # Shown verbatim by clients that verify signatures (e.g. "download v2.0 from ...").
+        out["message"] = message
     if valid:
         # null = lifetime; ISO timestamp = subscription / timed key (migration 0006+)
         out["expires_at"] = result.get("expires_at")
-    return out
+    return attach_signature(
+        out,
+        endpoint="validate",
+        nonce=body.nonce,
+        machine_fingerprint=body.machine_fingerprint,
+        license_key=body.license_key,
+    )
 
 
 @app.post("/v1/unpair")
@@ -497,7 +531,12 @@ async def trial_heartbeat(request: Request, body: TrialHeartbeatRequest) -> dict
         logger.exception("trial_heartbeat RPC failed: %s", exc)
         raise HTTPException(status_code=502, detail="trial_backend_error")
 
-    return result
+    return attach_signature(
+        result,
+        endpoint="trial",
+        nonce=body.nonce,
+        machine_fingerprint=body.machine_fingerprint,
+    )
 
 
 @app.post("/v1/stripe/webhook")

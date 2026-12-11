@@ -11,6 +11,7 @@ from typing import Optional
 import requests
 
 from .license import HardwareFingerprint
+from .response_signing import UnverifiedResponseError, new_nonce, verified_body
 
 logger = logging.getLogger(__name__)
 
@@ -51,20 +52,25 @@ class TrialClient:
     def heartbeat(self, elapsed_seconds: int = 0, bot_version: str = "1.0.0") -> TrialResult:
         """POST /v1/trial/heartbeat. elapsed_seconds=0 is a no-debit probe.
 
-        Raises requests.RequestException on network error (caller decides policy).
+        Raises requests.RequestException on network error and UnverifiedResponseError when
+        the response isn't validly signed for this request (caller decides policy).
         """
         fp = HardwareFingerprint.compute()
+        nonce = new_nonce()
         capped = min(max(elapsed_seconds, 0), _LOCAL_ELAPSED_CAP)
         payload = {
             "machine_fingerprint": fp,
             "elapsed_seconds": capped,
             "bot_version": bot_version,
+            "nonce": nonce,
         }
         resp = self._session.post(self._url, json=payload, timeout=(5, 10))
         resp.raise_for_status()
-        data = resp.json()
-        if not isinstance(data, dict):
-            raise RuntimeError(f"Unexpected trial heartbeat payload: {data!r}")
+        try:
+            raw = resp.json()
+        except ValueError as exc:
+            raise UnverifiedResponseError("response is not JSON") from exc
+        data = verified_body(raw, endpoint="trial", nonce=nonce, machine_fingerprint=fp)
         return TrialResult(
             ok=bool(data.get("ok", False)),
             remaining_seconds=int(data.get("remaining_seconds", 0)),
@@ -92,6 +98,9 @@ def fetch_trial_status(bot_version: str = "1.0.0") -> TrialResult:
     except requests.RequestException as exc:
         logger.warning("Trial status fetch failed: %s", exc)
         return TrialResult(ok=False, remaining_seconds=0, reason="network_error")
+    except UnverifiedResponseError as exc:
+        logger.warning("Trial status fetch response failed verification: %s", exc)
+        return TrialResult(ok=False, remaining_seconds=0, reason="network_error")
     except Exception as exc:
         logger.warning("Trial status unexpected error: %s", exc)
         return TrialResult(ok=False, remaining_seconds=0, reason="error")
@@ -103,6 +112,9 @@ def send_trial_heartbeat(elapsed_seconds: int, bot_version: str = "1.0.0") -> Tr
         return get_trial_client().heartbeat(elapsed_seconds=elapsed_seconds, bot_version=bot_version)
     except requests.RequestException as exc:
         logger.warning("Trial heartbeat failed: %s", exc)
+        return TrialResult(ok=False, remaining_seconds=0, reason="network_error")
+    except UnverifiedResponseError as exc:
+        logger.warning("Trial heartbeat response failed verification: %s", exc)
         return TrialResult(ok=False, remaining_seconds=0, reason="network_error")
     except Exception as exc:
         logger.warning("Trial heartbeat unexpected error: %s", exc)

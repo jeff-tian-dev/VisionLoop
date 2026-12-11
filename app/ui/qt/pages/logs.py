@@ -1,4 +1,4 @@
-"""Logs page — tail autoloot.log in the UI."""
+"""Logs page — tail actions.log in the UI."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QHBoxLayout, QPlainTextEdit, QVBoxLayout, QWidget
 
 from app.ui.qt.theme import SPACING
 from app.ui.qt.widgets import PageTitle, neutral_button
-from app.utils.common import get_autoloot_log_path
+from app.utils.common import get_actions_log_path
 
 
 class LogsPage(QWidget):
@@ -48,6 +48,7 @@ class LogsPage(QWidget):
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
+        self._log_view.clear()
         self._pos = 0
         self._tail_log()
         self._tail_timer.start()
@@ -57,11 +58,15 @@ class LogsPage(QWidget):
         super().hideEvent(event)
 
     def _tail_log(self) -> None:
-        path = get_autoloot_log_path()
+        path = get_actions_log_path()
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             if not path.is_file():
                 path.touch()
+            if path.stat().st_size < self._pos:
+                # The log rotated to a fresh file; start over from its beginning.
+                self._log_view.clear()
+                self._pos = 0
             with path.open("rb") as fh:
                 fh.seek(self._pos)
                 chunk = fh.read()
@@ -78,7 +83,7 @@ class LogsPage(QWidget):
         self._log_view.clear()
 
     def _open_in_explorer(self) -> None:
-        path = get_autoloot_log_path()
+        path = get_actions_log_path()
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             if not path.is_file():

@@ -1,6 +1,8 @@
 # -*- mode: python ; coding: utf-8 -*-
 """
-PyInstaller spec for ClashAutoLoot (Windows one-file).
+PyInstaller spec for ClashAutoLoot (Windows one-file) — FALLBACK build only.
+The default release build is Nuitka: ``python build_nuitka.py`` (see that file).
+Needs ``pip install pyinstaller`` (no longer in requirements.txt).
 
 Bundled alongside the app (matches ``app.utils.tesseract_env`` frozen layout):
   * ``tesseract.exe`` and all sibling ``*.dll`` from the Tesseract install dir
@@ -15,13 +17,47 @@ Override install path (optional):
 from __future__ import annotations
 
 import os
+import re
 import sys
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_dynamic_libs
+from PyInstaller.utils.win32 import versioninfo as vi
 
 _tess_root = Path(os.environ.get("TESSERACT_ROOT", r"C:\Program Files\Tesseract-OCR"))
 _icon = Path("assets/clash_autoloot_logo.ico")
+
+_m = re.search(r'__version__\s*=\s*"([^"]+)"', Path("app/__init__.py").read_text(encoding="utf-8"))
+if not _m:
+    raise SystemExit("Cannot read __version__ from app/__init__.py")
+_version = _m.group(1)
+_vtuple = tuple(([int(p) for p in re.findall(r"\d+", _version)] + [0, 0, 0, 0])[:4])
+
+# A Windows version resource. Executables with blank company/product/description fields
+# look more suspicious to antivirus heuristics.
+_version_info = vi.VSVersionInfo(
+    ffi=vi.FixedFileInfo(filevers=_vtuple, prodvers=_vtuple),
+    kids=[
+        vi.StringFileInfo(
+            [
+                vi.StringTable(
+                    "040904B0",
+                    [
+                        vi.StringStruct("CompanyName", "Clash Auto Loot"),
+                        vi.StringStruct("FileDescription", "Clash Auto Loot"),
+                        vi.StringStruct("FileVersion", _version),
+                        vi.StringStruct("InternalName", "ClashAutoLoot"),
+                        vi.StringStruct("LegalCopyright", "Copyright (c) Clash Auto Loot"),
+                        vi.StringStruct("OriginalFilename", f"ClashAutoLoot-{_version}.exe"),
+                        vi.StringStruct("ProductName", "Clash Auto Loot"),
+                        vi.StringStruct("ProductVersion", _version),
+                    ],
+                )
+            ]
+        ),
+        vi.VarFileInfo([vi.VarStruct("Translation", [0x0409, 1200])]),
+    ],
+)
 
 # Only collect the three Qt modules the app actually uses instead of the full PySide6 suite.
 # collect_all("PySide6") pulls in Qt3D, QtCharts, QtWebEngine, QtQml, etc. (~250-300 MB wasted).
@@ -123,11 +159,13 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name="ClashAutoLoot",
+    name=f"ClashAutoLoot-{_version}",
+    version=_version_info,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    # UPX-packed executables are a top antivirus false-positive trigger; keep it off.
+    upx=False,
     upx_exclude=[],
     runtime_tmpdir=None,
     console=False,
